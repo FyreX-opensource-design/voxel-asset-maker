@@ -30,6 +30,7 @@ from voxel_asset_maker.definitions import DefinitionError, DefinitionLibrary, ex
 from voxel_asset_maker.model import (  # noqa: E402
     BLOCK_FACE_ORIGIN,
     BLOCK_SHEET,
+    METAL_SHEET,
     WOOD_SHEET,
     Document,
     ctm_label,
@@ -570,6 +571,42 @@ class BlockGameTests(unittest.TestCase):
             self.assertEqual(loaded.fluor.color, "#112233")
             self.assertEqual(loaded.fluor.start, 4)
 
+    def test_ctm_can_be_per_face(self) -> None:
+        library = ScriptLibrary()
+        session = Session(library)
+        session.new_document(16, 16, name="Cut Stone", kind="block", fill=(90, 90, 90, 255))
+        session.set_ctm(True)
+        session.set_ctm_faces(("top",))
+        session.set_ctm_sheet("top")
+        session.fg = (20, 40, 220, 255)
+        session.pointer_down(1, 1, 1)
+        session.pointer_up(1, 1)
+        session.set_ctm_sheet("side")
+        session.fg = (220, 40, 20, 255)
+        session.pointer_down(2, 2, 1)
+        session.pointer_up(2, 2)
+        self.assertEqual(tuple(int(channel) for channel in session.doc.ctm_sheets["top"][1, 1]), (20, 40, 220, 255))
+        self.assertEqual(tuple(int(channel) for channel in session.doc.ctm_sheets["side"][2, 2]), (220, 40, 20, 255))
+        self.assertEqual(int(session.doc.ctm_pixels[1, 1, 3]), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            exported = export_definition(session.doc, library, folder / "cut_stone.zip")
+            with zipfile.ZipFile(exported.path) as archive:
+                block = json.loads(archive.read("cut_stone.json"))
+                self.assertTrue(block["ctm"])
+                self.assertEqual(block["ctm_faces"], ["top"])
+                self.assertIn("ctm_top_0", block["textures"])
+                self.assertIn("ctm_side_0", block["textures"])
+                self.assertNotIn("ctm_0", block["textures"])
+                top = Image.open(io.BytesIO(archive.read(block["textures"]["ctm_top_0"] + ".png")))
+                side = Image.open(io.BytesIO(archive.read(block["textures"]["ctm_side_0"] + ".png")))
+                self.assertEqual(top.getpixel((1, 1))[:3], (20, 40, 220))
+                self.assertEqual(side.getpixel((2, 2))[:3], (220, 40, 20))
+            save_project(session.doc, folder / "cut_stone.vam")
+            loaded = load_project(folder / "cut_stone.vam")
+            self.assertEqual(loaded.ctm_faces, ("top",))
+            self.assertEqual(tuple(int(channel) for channel in loaded.ctm_sheets["side"][2, 2]), (220, 40, 20, 255))
+
     def test_shapes_preview_and_block_attributes(self) -> None:
         def solid(red: int, green: int, blue: int) -> np.ndarray:
             tile = np.zeros((16, 16, 4), dtype=np.uint8)
@@ -994,6 +1031,7 @@ class BlockGameTests(unittest.TestCase):
             self.assertFalse(np.array_equal(turned, plank_tex))
             self.assertEqual(vertical_slab["full_block"], "vertical_pine_planks")
             self.assertEqual(table["station"], "crafting_table")
+            self.assertEqual(table["catalysts"], 2)
             self.assertEqual(table["hardness"], 2.5)
             self.assertEqual(table["textures"]["down"], log["textures"]["top"])
             self.assertEqual(table["textures"]["north"], table["textures"]["south"])
@@ -1015,6 +1053,111 @@ class BlockGameTests(unittest.TestCase):
             self.assertEqual(loaded.kind, "set")
             self.assertEqual(loaded.family, "wood")
             self.assertEqual(tuple(int(channel) for channel in loaded.layers[0].pixels[0, 48]), (210, 170, 90, 255))
+
+    def test_metal_set_exports_the_family(self) -> None:
+        library = ScriptLibrary()
+        session = Session(library)
+        session.new_document(16, 16, name="Copper", kind="set", family="metal")
+        self.assertEqual(session.doc.family, "metal")
+        self.assertEqual((session.doc.width, session.doc.height), METAL_SHEET)
+        self.assertEqual(session.doc.tool_durability, 220)
+        self.assertEqual(session.doc.tool_mining_level, 2)
+        self.assertEqual(session.doc.traits.mining_level, 1)
+        session.set_tool_durability(250)
+        session.set_tool_mining_level(3)
+        session.set_block_trait(mining_level=1)
+        pixels = session.doc.layers[0].pixels
+        colors = {
+            "ingot": (180, 110, 50, 255),
+            "nugget": (200, 140, 70, 255),
+            "raw": (90, 60, 40, 255),
+            "raw_bit": (110, 70, 45, 255),
+            "dust": (150, 100, 60, 255),
+            "raw_block": (70, 45, 30, 255),
+            "block": (190, 100, 40, 255),
+            "cut": (160, 90, 50, 255),
+            "grate": (120, 70, 40, 255),
+            "riveted": (140, 80, 45, 255),
+            "pickaxe": (30, 30, 30, 255),
+            "axe": (40, 40, 40, 255),
+            "shovel": (50, 50, 50, 255),
+            "sword": (60, 60, 60, 255),
+            "hoe": (70, 70, 70, 255),
+        }
+        for index, color in enumerate(colors.values()):
+            origin = index * 16
+            pixels[:, origin : origin + 16] = color
+            pixels[0, origin] = (0, 0, 0, 0)
+        session.fg = (1, 2, 3, 255)
+        session.pointer_down(2, 2, 1)
+        session.pointer_up(2, 2)
+        self.assertEqual(tuple(int(channel) for channel in pixels[2, 2]), (1, 2, 3, 255))
+        self.assertEqual(tuple(int(channel) for channel in pixels[2, 18]), (200, 140, 70, 255))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            exported = export_definition(session.doc, library, folder / "copper.zip", "copper")
+            with zipfile.ZipFile(exported.path) as archive:
+                manifest = json.loads(archive.read("sets/copper.json"))
+                block = json.loads(archive.read("blocks/copper_block.json"))
+                raw_block = json.loads(archive.read("blocks/raw_copper_block.json"))
+                cut = json.loads(archive.read("blocks/cut_copper.json"))
+                grate = json.loads(archive.read("blocks/copper_grate.json"))
+                riveted = json.loads(archive.read("blocks/riveted_copper.json"))
+                ingot = json.loads(archive.read("items/copper_ingot.json"))
+                raw = json.loads(archive.read("items/raw_copper.json"))
+                bit = json.loads(archive.read("items/raw_copper_bit.json"))
+                dust = json.loads(archive.read("items/copper_dust.json"))
+                pick = json.loads(archive.read("items/copper_pickaxe.json"))
+                sword = json.loads(archive.read("items/copper_sword.json"))
+                place = json.loads(archive.read("items/copper_block.json"))
+                loot = json.loads(archive.read("loot/blocks/copper_grate.json"))
+                block_tex = Image.open(io.BytesIO(archive.read(f"textures/{block['textures']['top']}.png")))
+                grate_tex = Image.open(io.BytesIO(archive.read(f"textures/{grate['textures']['side']}.png")))
+            self.assertEqual(manifest["set"], "metal")
+            self.assertIn("copper_ingot", manifest["members"])
+            self.assertIn("raw_copper", manifest["members"])
+            self.assertIn("cut_copper", manifest["members"])
+            self.assertIn("riveted_copper", manifest["members"])
+            self.assertEqual(block["hardness"], 5)
+            self.assertEqual(block["tool"], "pickaxe")
+            self.assertEqual(block["mining_level"], 1)
+            self.assertEqual(block["tab"], ["building", "materials"])
+            self.assertEqual(block["textures"]["side"], block["textures"]["top"])
+            self.assertEqual(raw_block["id"], "raw_copper_block")
+            self.assertEqual(raw_block["hardness"], 3)
+            self.assertEqual(cut["tab"], "building")
+            self.assertEqual(riveted["hardness"], 4.5)
+            self.assertEqual(grate["render"], "cutout")
+            self.assertIs(grate["properties"]["grate"], True)
+            self.assertEqual(ingot["model"], "flat")
+            self.assertEqual(ingot["tab"], "materials")
+            self.assertEqual(raw["id"], "raw_copper")
+            self.assertEqual(bit["id"], "raw_copper_bit")
+            self.assertEqual(dust["texture"], "copper_dust")
+            self.assertEqual(pick["tool"], "pickaxe")
+            self.assertEqual(pick["tab"], "tools")
+            self.assertEqual(pick["max_stack"], 1)
+            self.assertEqual(pick["durability"], 250)
+            self.assertEqual(pick["mining_level"], 3)
+            self.assertEqual(pick["repair"], "copper_ingot")
+            self.assertEqual(sword["left"], "attack")
+            self.assertEqual(sword["mining_level"], 0)
+            self.assertEqual(sword["durability"], 250)
+            self.assertEqual(place["model"], "block")
+            self.assertEqual(place["right"], "place")
+            condition = loot["pools"][0]["entries"][0]["conditions"][0]
+            self.assertEqual(condition["tool"], "pickaxe")
+            self.assertEqual(condition["min_level"], 1)
+            self.assertEqual(block_tex.getpixel((4, 4))[:3], (190, 100, 40))
+            self.assertEqual(grate_tex.getpixel((0, 0))[3], 0)
+            save_project(session.doc, folder / "copper.vam")
+            loaded = load_project(folder / "copper.vam")
+            self.assertEqual(loaded.family, "metal")
+            self.assertEqual((loaded.width, loaded.height), METAL_SHEET)
+            self.assertEqual(loaded.tool_durability, 250)
+            self.assertEqual(loaded.tool_mining_level, 3)
+            self.assertEqual(loaded.traits.mining_level, 1)
+            self.assertEqual(tuple(int(channel) for channel in loaded.layers[0].pixels[4, 16]), (200, 140, 70, 255))
 
     def test_custom_definition_exports_and_clips(self) -> None:
         definitions = DefinitionLibrary(folders=[])

@@ -17,8 +17,10 @@ from .model import (
     BLOCK_SHEET,
     DOOR_SHEET,
     TRAPDOOR_SHEET,
-    WOOD_PARTS,
-    WOOD_SHEET,
+    set_parts,
+    set_sheet,
+    CTM_SHEET,
+    CTM_SHEET_NAMES,
     TILE,
     BlockTraits,
     Color,
@@ -31,6 +33,7 @@ from .model import (
     block_sheet_size,
     ctm_at,
     ctm_origin,
+    normalize_ctm_faces,
     empty_pixels,
     face_at,
     face_on_block,
@@ -92,6 +95,7 @@ class Session:
         self.script_index = 0
         self.view_mode = "composite"
         self.surface = "faces"
+        self.ctm_sheet = "shared"
         self.stage_index = 0
         self.show_minor_grid = True
         self.show_major_grid = True
@@ -110,6 +114,7 @@ class Session:
         self.path = path
         self.selection = None
         self.surface = "faces"
+        self.ctm_sheet = "shared"
         self.stage_index = 0
         self.variant_index = 1
         self.script_index = 0
@@ -130,6 +135,7 @@ class Session:
         stages: int = 4,
         definition: str = "",
         asset: str = "",
+        family: str = "",
     ) -> None:
         kind = (kind or "texture").strip().lower() or "texture"
         if definition or kind == "custom":
@@ -168,15 +174,21 @@ class Session:
             self.replace_document(doc, None)
             return
         if kind == "set":
-            width, height = WOOD_SHEET
+            chosen = family if family in ("wood", "metal") else "wood"
+            width, height = set_sheet(chosen)
             pixels = empty_pixels(width, height, fill)
             doc = Document(
                 width,
                 height,
-                name=name.strip() or "wood",
+                name=name.strip() or chosen,
                 layers=[Layer("base", pixels)],
                 kind="set",
-                family="wood",
+                family=chosen,
+                traits=(
+                    BlockTraits(catalysts=2)
+                    if chosen == "wood"
+                    else BlockTraits(mining_level=1, tool="pickaxe", sound="stone")
+                ),
             )
             self.replace_document(doc, None)
             return
@@ -257,6 +269,25 @@ class Session:
         self._clamp_surface()
         self.invalidate()
 
+    def set_tool_durability(self, value: int) -> None:
+        self.doc.tool_durability = int(np.clip(int(value), 1, 10000))
+
+    def set_tool_mining_level(self, value: int) -> None:
+        self.doc.tool_mining_level = int(np.clip(int(value), 0, 15))
+
+    def set_ctm_sheet(self, name: str) -> None:
+        """Which connection sheet the canvas paints. Shared is ctm_0 … ctm_15."""
+        chosen = name if name in CTM_SHEET_NAMES else "shared"
+        self.ctm_sheet = chosen
+        if chosen != "shared" and chosen not in self.doc.ctm_sheets:
+            self.doc.ctm_sheets[chosen] = empty_pixels(*CTM_SHEET)
+        self.invalidate()
+
+    def set_ctm_faces(self, faces: list[str] | tuple[str, ...]) -> None:
+        """Faces that use the shared sheet. All six stores an empty list, which means every face."""
+        self.doc.ctm_faces = normalize_ctm_faces(faces)
+        self.invalidate()
+
     def set_ctm(self, enabled: bool) -> None:
         enabled = bool(enabled) and self.doc.kind == "block"
         if enabled == self.doc.ctm:
@@ -321,6 +352,7 @@ class Session:
             "recipe_types",
             "cook_speed",
             "faces",
+            "catalysts",
         )
         previous = traits.faces
         for key, value in changes.items():
@@ -1000,6 +1032,12 @@ class Session:
 
     def _pixels(self) -> np.ndarray:
         if self.doc.kind == "block" and self.surface == "ctm" and self.doc.ctm:
+            if self.ctm_sheet != "shared":
+                sheet = self.doc.ctm_sheets.get(self.ctm_sheet)
+                if sheet is None:
+                    sheet = empty_pixels(*CTM_SHEET)
+                    self.doc.ctm_sheets[self.ctm_sheet] = sheet
+                return sheet
             return self.doc.ctm_pixels
         if self.doc.kind == "block" and self.surface == "glow" and self.doc.fluor.enabled and self.doc.fluor.mode == "texture":
             return self.doc.fluor.pixels
@@ -1059,7 +1097,10 @@ class Session:
                     return _intersect(self.selection, cell)
             return None
         if self.doc.kind in ("door", "trapdoor", "set"):
-            count = len(WOOD_PARTS) if self.doc.kind == "set" else (3 if self.doc.kind == "door" else 2)
+            if self.doc.kind == "set":
+                count = len(set_parts(self.doc.family))
+            else:
+                count = 3 if self.doc.kind == "door" else 2
             index = part_at(x, y, count)
             if index is None:
                 return None

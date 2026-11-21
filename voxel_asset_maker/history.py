@@ -23,6 +23,10 @@ class Snapshot:
     fields: dict
     ctm: bool
     ctm_pixels: np.ndarray
+    ctm_faces: tuple[str, ...]
+    ctm_sheets: dict[str, np.ndarray]
+    tool_durability: int
+    tool_mining_level: int
     fluor: Fluorescence
     traits: BlockTraits
     crop: CropTraits
@@ -54,6 +58,10 @@ class History:
             fields=dict(doc.fields),
             ctm=bool(doc.ctm),
             ctm_pixels=np.array(doc.ctm_pixels, copy=True),
+            ctm_faces=tuple(doc.ctm_faces),
+            ctm_sheets={key: np.array(sheet, copy=True) for key, sheet in doc.ctm_sheets.items()},
+            tool_durability=int(doc.tool_durability),
+            tool_mining_level=int(doc.tool_mining_level),
             fluor=doc.fluor.copy(),
             traits=doc.traits.copy(),
             crop=doc.crop.copy(),
@@ -130,6 +138,10 @@ def _restore(doc: Document, snap: Snapshot) -> None:
     doc.fields = dict(snap.fields)
     doc.ctm = bool(snap.ctm)
     doc.ctm_pixels = np.array(snap.ctm_pixels, copy=True)
+    doc.ctm_faces = tuple(snap.ctm_faces)
+    doc.ctm_sheets = {key: np.array(sheet, copy=True) for key, sheet in snap.ctm_sheets.items()}
+    doc.tool_durability = int(snap.tool_durability)
+    doc.tool_mining_level = int(snap.tool_mining_level)
     doc.fluor = snap.fluor.copy()
     doc.traits = snap.traits.copy()
     doc.crop = snap.crop.copy()
@@ -150,6 +162,10 @@ def _same(snap: Snapshot, doc: Document) -> bool:
         or snap.asset != doc.asset
         or snap.fields != doc.fields
         or snap.ctm != bool(doc.ctm)
+        or snap.ctm_faces != tuple(doc.ctm_faces)
+        or snap.tool_durability != int(doc.tool_durability)
+        or snap.tool_mining_level != int(doc.tool_mining_level)
+        or not _same_sheets(snap.ctm_sheets, doc.ctm_sheets)
         or snap.fluor.enabled != doc.fluor.enabled
         or snap.fluor.mode != doc.fluor.mode
         or snap.fluor.color != doc.fluor.color
@@ -197,7 +213,14 @@ def _same_traits(left: BlockTraits, right: BlockTraits) -> bool:
         and left.recipe_types == right.recipe_types
         and left.cook_speed == right.cook_speed
         and left.faces == right.faces
+        and left.catalysts == right.catalysts
     )
+
+
+def _same_sheets(left: dict[str, np.ndarray], right: dict[str, np.ndarray]) -> bool:
+    if set(left) != set(right):
+        return False
+    return all(np.array_equal(left[key], right[key]) for key in left)
 
 
 def _same_crop(left: CropTraits, right: CropTraits) -> bool:

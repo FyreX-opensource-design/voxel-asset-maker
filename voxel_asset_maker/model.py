@@ -127,6 +127,33 @@ WOOD_PARTS: tuple[tuple[str, str, str], ...] = (
 )
 WOOD_SHEET = (TILE * len(WOOD_PARTS), TILE)
 
+# A metal set paints one tile per texture. Raw ore is the chunk, and the raw
+# bit is the nugget-sized piece. Cut, grate, and riveted are the decorative
+# blocks. The tool row is the pickaxe, axe, shovel, sword, and hoe.
+METAL_PARTS: tuple[tuple[str, str, str], ...] = (
+    ("ingot", "ingot", "Ingot"),
+    ("nugget", "nugget", "Nugget"),
+    ("raw", "raw", "Raw ore"),
+    ("raw_bit", "bit", "Raw bit"),
+    ("dust", "dust", "Dust"),
+    ("raw_block", "raw blk", "Raw block"),
+    ("block", "block", "Block"),
+    ("cut", "cut", "Cut"),
+    ("grate", "grate", "Grate"),
+    ("riveted", "rivet", "Riveted"),
+    ("pickaxe", "pick", "Pickaxe"),
+    ("axe", "axe", "Axe"),
+    ("shovel", "shovel", "Shovel"),
+    ("sword", "sword", "Sword"),
+    ("hoe", "hoe", "Hoe"),
+)
+METAL_SHEET = (TILE * len(METAL_PARTS), TILE)
+
+# Preview order. The id is ``{metal}_{key}``, except raw ore (``raw_{metal}``
+# and ``raw_{metal}_bit``), the raw block, and the cut and riveted blocks.
+METAL_MEMBERS: tuple[tuple[str, str], ...] = tuple((key, caption) for key, _label, caption in METAL_PARTS)
+METAL_BLOCKS = ("raw_block", "block", "cut", "grate", "riveted")
+
 # Preview order. The id is ``{wood}_{key}``, except vertical planks, which
 # are ``vertical_{wood}_planks`` and so on, matching block-game.
 WOOD_MEMBERS: tuple[tuple[str, str], ...] = (
@@ -145,13 +172,84 @@ WOOD_MEMBERS: tuple[tuple[str, str], ...] = (
     ("door", "Door"),
     ("trapdoor", "Trapdoor"),
 )
-SET_FAMILIES = ("wood",)
+SET_FAMILIES = ("wood", "metal")
+
+
+def set_parts(family: str) -> tuple[tuple[str, str, str], ...]:
+    """Tiles a set paints, left to right: id, canvas label, status name."""
+    return METAL_PARTS if family == "metal" else WOOD_PARTS
+
+
+def set_sheet(family: str) -> tuple[int, int]:
+    return (TILE * len(set_parts(family)), TILE)
+
+
+def set_members(family: str) -> tuple[tuple[str, str], ...]:
+    """Preview order: member id, then the name shown in the piece list."""
+    return METAL_MEMBERS if family == "metal" else WOOD_MEMBERS
+
+
+def set_member_is_block(family: str, member: str) -> bool:
+    """True when the preview is a placed block rather than a flat icon."""
+    if family == "metal":
+        return member in METAL_BLOCKS
+    return member != "stick"
 
 # Connected textures. Sixteen tiles in a 4×4 sheet. The index is a mask of
 # which edges of the face touch the same block: up=1, down=2, left=4, right=8.
 # Up, down, left, and right follow the face itself, the same directions the
 # block-game uses when it picks ctm_0 … ctm_15.
 CTM_SHEET = (TILE * 4, TILE * 4)
+# A shared sheet is ctm_0 … ctm_15. A named sheet is ctm_top_0, ctm_side_0, and so on.
+CTM_SHEET_NAMES = ("top", "bottom", "north", "south", "east", "west", "side")
+CTM_BLOCK_FACES = ("top", "bottom", "north", "south", "east", "west")
+
+
+def normalize_ctm_faces(value: object) -> tuple[str, ...]:
+    """Faces that use the shared connection sheet. Empty means every face."""
+    if isinstance(value, str):
+        value = (value,)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    chosen: list[str] = []
+    for item in value:
+        token = str(item).strip().lower()
+        if token == "up":
+            token = "top"
+        elif token == "down":
+            token = "bottom"
+        if token in CTM_SHEET_NAMES and token not in chosen:
+            chosen.append(token)
+    if not chosen or set(CTM_BLOCK_FACES).issubset(chosen):
+        return ()
+    return tuple(chosen)
+
+
+def ctm_face_allowed(faces: tuple[str, ...], face: str) -> bool:
+    """Whether a block face uses the shared ctm_0 … ctm_15 sheet."""
+    if not faces:
+        return True
+    if face in faces:
+        return True
+    return "side" in faces and face in ("north", "south", "east", "west")
+
+
+def ctm_sheet_painted(sheet: np.ndarray | None) -> bool:
+    return isinstance(sheet, np.ndarray) and bool(np.any(sheet[..., 3] > 0))
+
+
+def ctm_sheet_for_face(doc: "Document", face: str) -> np.ndarray | None:
+    """The connection sheet for one face: its own tiles, then side, then the shared sheet."""
+    own = doc.ctm_sheets.get(face)
+    if ctm_sheet_painted(own):
+        return own
+    if face in ("north", "south", "east", "west"):
+        side = doc.ctm_sheets.get("side")
+        if ctm_sheet_painted(side):
+            return side
+    if ctm_face_allowed(doc.ctm_faces, face):
+        return doc.ctm_pixels
+    return None
 
 
 def ctm_origin(index: int) -> tuple[int, int]:
@@ -555,7 +653,7 @@ def sheet_parts(doc: Document, tiles: tuple | list = ()) -> tuple[SheetPart, ...
     if doc.kind == "set":
         return tuple(
             SheetPart(key, label, index * TILE, 0, TILE, TILE)
-            for index, (key, label, _caption) in enumerate(WOOD_PARTS)
+            for index, (key, label, _caption) in enumerate(set_parts(doc.family))
         )
     if doc.kind == "door":
         return tuple(SheetPart(name, name, index * TILE, 0, TILE, TILE) for index, name in enumerate(DOOR_PARTS))
@@ -768,6 +866,7 @@ class BlockTraits:
     recipe_types: str = ""
     cook_speed: float = 1.0
     faces: str = "six"
+    catalysts: int = 0
 
     def __post_init__(self) -> None:
         self.shape = self.shape if self.shape in BLOCK_SHAPES else "cube"
@@ -786,6 +885,7 @@ class BlockTraits:
         self.recipe_types = asset_token_list(self.recipe_types, "")
         self.cook_speed = round(float(np.clip(float(self.cook_speed), 0.25, 16.0)), 2)
         self.faces = self.faces if self.faces in BLOCK_FACE_MODES else "six"
+        self.catalysts = int(np.clip(int(self.catalysts), 0, 6))
 
     def copy(self) -> BlockTraits:
         return BlockTraits(
@@ -805,6 +905,7 @@ class BlockTraits:
             self.recipe_types,
             self.cook_speed,
             self.faces,
+            self.catalysts,
         )
 
 
@@ -932,6 +1033,10 @@ class Document:
     fields: dict[str, Any] = field(default_factory=dict)
     ctm: bool = False
     ctm_pixels: np.ndarray = field(default_factory=lambda: empty_pixels(*CTM_SHEET))
+    ctm_faces: tuple[str, ...] = ()
+    ctm_sheets: dict[str, np.ndarray] = field(default_factory=dict)
+    tool_durability: int = 220
+    tool_mining_level: int = 2
     fluor: Fluorescence = field(default_factory=Fluorescence)
     traits: BlockTraits = field(default_factory=BlockTraits)
     crop: CropTraits = field(default_factory=CropTraits)
@@ -954,7 +1059,7 @@ class Document:
         elif self.kind == "set":
             if self.family not in SET_FAMILIES:
                 self.family = "wood"
-            self.width, self.height = WOOD_SHEET
+            self.width, self.height = set_sheet(self.family)
             self._clear_definition()
         elif self.kind == "custom":
             self.family = ""
@@ -983,6 +1088,19 @@ class Document:
             self.ctm_pixels = refit(source, CTM_SHEET[0], CTM_SHEET[1])
         else:
             self.ctm_pixels = np.ascontiguousarray(self.ctm_pixels, dtype=np.uint8)
+        self.ctm_faces = normalize_ctm_faces(self.ctm_faces)
+        sheets: dict[str, np.ndarray] = {}
+        raw_sheets = self.ctm_sheets if isinstance(self.ctm_sheets, dict) else {}
+        for key, sheet in raw_sheets.items():
+            if key not in CTM_SHEET_NAMES or not isinstance(sheet, np.ndarray):
+                continue
+            fitted = sheet
+            if fitted.shape[:2] != (CTM_SHEET[1], CTM_SHEET[0]):
+                fitted = refit(fitted, CTM_SHEET[0], CTM_SHEET[1])
+            sheets[str(key)] = np.ascontiguousarray(fitted, dtype=np.uint8)
+        self.ctm_sheets = sheets
+        self.tool_durability = int(np.clip(int(self.tool_durability), 1, 10000))
+        self.tool_mining_level = int(np.clip(int(self.tool_mining_level), 0, 15))
         if not isinstance(self.fluor, Fluorescence):
             self.fluor = Fluorescence()
         if not isinstance(self.traits, BlockTraits):

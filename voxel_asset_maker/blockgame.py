@@ -26,6 +26,9 @@ from .model import (
     TILE,
     expand_block_sheet,
     resolve_cube_faces,
+    METAL_BLOCKS,
+    METAL_MEMBERS,
+    METAL_PARTS,
     WOOD_MEMBERS,
     WOOD_PARTS,
     BlockTraits,
@@ -743,7 +746,7 @@ def block_preview(
     *,
     yaw: int = 0,
     pitch: int = 0,
-    ctm: np.ndarray | None = None,
+    ctm: np.ndarray | dict[str, np.ndarray] | None = None,
     glow: np.ndarray | None = None,
     glow_color: str | None = None,
     glow_strength: float = 0.0,
@@ -798,7 +801,13 @@ def block_preview(
         for name in (right_name, left_name, cap):
             if _face_hidden(cells, pos, name):
                 continue
-            tile = read_ctm(np.asarray(ctm), _connection_mask(cells, pos, name)) if use_ctm else cube_faces[name]
+            if isinstance(ctm, dict):
+                sheet = ctm.get(name)
+                tile = read_ctm(sheet, _connection_mask(cells, pos, name)) if sheet is not None else cube_faces[name]
+            elif use_ctm:
+                tile = read_ctm(np.asarray(ctm), _connection_mask(cells, pos, name))
+            else:
+                tile = cube_faces[name]
             quads.append(
                 _rect_quad(
                     name,
@@ -1073,6 +1082,17 @@ def _json_number(value: float) -> int | float:
     return number
 
 
+def metal_member_id(prefix: str, member: str) -> str:
+    """Block or item id for one piece of a metal set."""
+    if member == "raw":
+        return f"raw_{prefix}"
+    if member in ("raw_bit", "raw_block"):
+        return f"raw_{prefix}_{member.removeprefix('raw_')}"
+    if member in ("cut", "riveted"):
+        return f"{member}_{prefix}"
+    return f"{prefix}_{member}"
+
+
 def wood_member_id(prefix: str, member: str) -> str:
     """Block or item id for one piece of a wood set."""
     if member.startswith("vertical_planks"):
@@ -1181,6 +1201,7 @@ def _wood_block(
     rotation: str = "",
     station: str = "",
     full_block: str = "",
+    catalysts: int = 0,
 ) -> dict:
     model_name, block_type = _SHAPE_EXPORT[shape]
     block = {
@@ -1203,6 +1224,8 @@ def _wood_block(
         block["properties"] = {"rotation": rotation}
     if station:
         block["station"] = station
+    if station == "crafting_table":
+        block["catalysts"] = int(catalysts)
     return block
 
 
@@ -1247,6 +1270,7 @@ def _absorb_package(
 def _wood_package(
     prefix: str,
     image: np.ndarray,
+    catalysts: int = 0,
 ) -> tuple[dict, dict[str, np.ndarray], dict[str, dict]]:
     """Every block and item a wood set exports, plus the textures they share."""
     tiles = _wood_tiles(image)
@@ -1325,7 +1349,7 @@ def _wood_package(
                 "east": table_side,
                 "west": table_side,
             },
-            2.5, station="crafting_table",
+            2.5, station="crafting_table", catalysts=int(catalysts),
         )),
     ]
     extra: dict[str, dict] = {}
@@ -1382,13 +1406,166 @@ def _wood_package(
     return manifest, files, extra
 
 
+def _metal_tiles(image: np.ndarray) -> dict[str, np.ndarray]:
+    return {key: read_part(image, index) for index, (key, _label, _caption) in enumerate(METAL_PARTS)}
+
+
+# left click, mining speed, attack, and whether the tool mines. Durability and
+# mining level come from the set. A sword attacks and does not mine.
+_METAL_TOOLS = {
+    "pickaxe": ("mine", 5.5, 4.0, True),
+    "axe": ("mine", 5.5, 6.0, True),
+    "shovel": ("mine", 5.5, 4.0, True),
+    "sword": ("attack", 1.0, 6.0, False),
+    "hoe": ("mine", 5.5, 4.0, True),
+}
+
+
+def metal_preview(
+    image: np.ndarray,
+    member: str = "block",
+    *,
+    yaw: int = 0,
+    pitch: int = 0,
+    scale: int | None = None,
+) -> np.ndarray:
+    """One metal-set piece. Blocks use the block camera. The rest are flat icons."""
+    tiles = _metal_tiles(image)
+    key = member if member in tiles else "block"
+    if key not in METAL_BLOCKS:
+        return sprite_preview(tiles[key])
+    return block_preview(
+        _faces_sheet(_uniform_faces(tiles[key])),
+        yaw=yaw,
+        pitch=pitch,
+        scale=scale,
+        shape="cube",
+    )
+
+
+def _flat_item(asset_id: str, texture: str, **extra: object) -> dict:
+    body: dict = {
+        "id": asset_id,
+        "lang": f"item.{asset_id}",
+        "tab": "materials",
+        "model": "flat",
+        "texture": texture,
+        "max_stack": 64,
+        "left": "none",
+        "right": "none",
+        "durability": 0,
+        "mining_level": 0,
+        "mining_speed": 1,
+        "attack": 1,
+        "food": 0,
+    }
+    body.update(extra)
+    return body
+
+
+def _metal_block(
+    asset_id: str,
+    texture: str,
+    hardness: float,
+    tab: str | list[str],
+    *,
+    mining_level: int = 1,
+    grate: bool = False,
+) -> dict:
+    block = {
+        "id": asset_id,
+        "lang": f"block.{asset_id}",
+        "tab": tab,
+        "model": "cube",
+        "hardness": _json_number(hardness),
+        "tool": "pickaxe",
+        "mining_level": int(mining_level),
+        "sound": "stone",
+        "loot_table": f"blocks/{asset_id}",
+        "textures": {"top": texture, "side": texture, "bottom": texture},
+    }
+    if grate:
+        block["render"] = "cutout"
+        block["properties"] = {"grate": True}
+    return block
+
+
+def _metal_package(
+    prefix: str,
+    image: np.ndarray,
+    *,
+    durability: int = 220,
+    mining_level: int = 2,
+    block_mining_level: int = 1,
+) -> tuple[dict, dict[str, np.ndarray], dict[str, dict]]:
+    """Every block and item a metal set exports, each from its own tile."""
+    tiles = _metal_tiles(image)
+    files: dict[str, np.ndarray] = {}
+
+    def keep(name: str, tile: np.ndarray) -> str:
+        return _store_tile(files, name, np.ascontiguousarray(tile, dtype=np.uint8))
+
+    stored = {key: keep(metal_member_id(prefix, key), tile) for key, tile in tiles.items()}
+    both = ["building", "materials"]
+    tool_level = int(mining_level)
+    harvest = int(block_mining_level)
+    blocks = {
+        "block": _metal_block(metal_member_id(prefix, "block"), stored["block"], 5.0, both, mining_level=harvest),
+        "raw_block": _metal_block(metal_member_id(prefix, "raw_block"), stored["raw_block"], 3.0, both, mining_level=harvest),
+        "cut": _metal_block(metal_member_id(prefix, "cut"), stored["cut"], 4.0, "building", mining_level=harvest),
+        "grate": _metal_block(metal_member_id(prefix, "grate"), stored["grate"], 3.0, "building", mining_level=harvest, grate=True),
+        "riveted": _metal_block(metal_member_id(prefix, "riveted"), stored["riveted"], 4.5, "building", mining_level=harvest),
+    }
+    extra: dict[str, dict] = {}
+    for block in blocks.values():
+        asset_id = str(block["id"])
+        extra[f"blocks/{asset_id}.json"] = block
+        extra[f"items/{asset_id}.json"] = _place_item(asset_id, block["tab"])
+        extra[f"loot/blocks/{asset_id}.json"] = _loot_table(
+            [
+                {
+                    "type": "item",
+                    "name": asset_id,
+                    "count": 1,
+                    "conditions": [{"condition": "match_tool", "tool": "pickaxe", "min_level": harvest}],
+                }
+            ]
+        )
+    ingot_id = metal_member_id(prefix, "ingot")
+    for key in ("ingot", "nugget", "raw", "raw_bit", "dust"):
+        asset_id = metal_member_id(prefix, key)
+        extra[f"items/{asset_id}.json"] = _flat_item(asset_id, stored[key])
+    uses = int(durability)
+    for key, (left, speed, attack, mines) in _METAL_TOOLS.items():
+        asset_id = metal_member_id(prefix, key)
+        extra[f"items/{asset_id}.json"] = _flat_item(
+            asset_id,
+            stored[key],
+            tab="tools",
+            tool=key,
+            max_stack=1,
+            left=left,
+            durability=uses,
+            mining_level=tool_level if mines else 0,
+            mining_speed=speed,
+            attack=attack,
+            repair=ingot_id,
+        )
+    manifest = {
+        "set": "metal",
+        "id": prefix,
+        "members": [metal_member_id(prefix, key) for key, _label in METAL_MEMBERS],
+    }
+    return manifest, files, extra
+
+
 def preview_for(
     image: np.ndarray,
     kind: str,
     *,
     yaw: int = 0,
     pitch: int = 0,
-    ctm: np.ndarray | None = None,
+    ctm: np.ndarray | dict[str, np.ndarray] | None = None,
     glow: np.ndarray | None = None,
     glow_color: str | None = None,
     glow_strength: float = 0.0,
@@ -1397,9 +1574,12 @@ def preview_for(
     stage: int = 0,
     member: str = "",
     faces: str = "six",
+    family: str = "wood",
 ) -> np.ndarray:
     array = np.asarray(image, dtype=np.uint8)
     if kind == "set":
+        if family == "metal":
+            return metal_preview(array, member or "block", yaw=yaw, pitch=pitch, scale=scale)
         return wood_preview(array, member or "log", yaw=yaw, pitch=pitch, scale=scale)
     if kind == "crop":
         chosen = 6 if scale is None else max(1, int(scale))
@@ -1488,7 +1668,17 @@ def export_definition(
     elif kind in ("door", "trapdoor"):
         payload, files, extra_json = _opening_package(kind, asset_id, rendered[variant_index - 1], doc)
     elif kind == "set":
-        payload, files, extra_json = _wood_package(asset_id, rendered[variant_index - 1])
+        image = rendered[variant_index - 1]
+        if doc.family == "metal":
+            payload, files, extra_json = _metal_package(
+                asset_id,
+                image,
+                durability=int(doc.tool_durability),
+                mining_level=int(doc.tool_mining_level),
+                block_mining_level=int(doc.traits.mining_level),
+            )
+        else:
+            payload, files, extra_json = _wood_package(asset_id, image, catalysts=int(doc.traits.catalysts))
         files = {f"textures/{name}": pixels for name, pixels in files.items()}
         names = _write_definition_zip(path, f"sets/{asset_id}.json", payload, files, extra_json)
         return ExportedDefinition(kind, asset_id, path, names, errors)
@@ -1543,6 +1733,8 @@ def _block_package(
             block["recipe_types"] = traits.recipe_types.split()
         if traits.station == "furnace" and float(traits.cook_speed) != 1.0:
             block["cook_speed"] = _json_number(traits.cook_speed)
+        if traits.station == "crafting_table":
+            block["catalysts"] = int(traits.catalysts)
     if not traits.solid:
         block["solid"] = False
     if traits.gravity:
@@ -1559,11 +1751,26 @@ def _block_package(
     if traits.render != "solid":
         block["render"] = traits.render
     if doc.ctm:
-        for mapping in maps:
-            for index in range(16):
-                tile = read_ctm(doc.ctm_pixels, index)
-                mapping[f"ctm_{index}"] = _store_tile(files, f"{asset_id}_ctm_{index}", tile)
-        block["ctm"] = True
+        shared_painted = bool(np.any(doc.ctm_pixels[..., 3] > 0))
+        face_sheets = {
+            face: sheet
+            for face, sheet in doc.ctm_sheets.items()
+            if isinstance(sheet, np.ndarray) and bool(np.any(sheet[..., 3] > 0))
+        }
+        if shared_painted:
+            for mapping in maps:
+                for index in range(16):
+                    tile = read_ctm(doc.ctm_pixels, index)
+                    mapping[f"ctm_{index}"] = _store_tile(files, f"{asset_id}_ctm_{index}", tile)
+        for face, sheet in face_sheets.items():
+            for mapping in maps:
+                for index in range(16):
+                    tile = read_ctm(sheet, index)
+                    mapping[f"ctm_{face}_{index}"] = _store_tile(files, f"{asset_id}_ctm_{face}_{index}", tile)
+        if shared_painted or face_sheets:
+            block["ctm"] = True
+            if doc.ctm_faces:
+                block["ctm_faces"] = list(doc.ctm_faces)
     if doc.fluor.enabled and doc.fluor.strength > 0:
         fluor = {
             "start": int(doc.fluor.start),

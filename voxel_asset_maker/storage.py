@@ -15,6 +15,7 @@ from PIL import Image
 from .model import (
     BLEND_MODES,
     CTM_SHEET,
+    CTM_SHEET_NAMES,
     TILE,
     BlockTraits,
     CropTraits,
@@ -60,6 +61,9 @@ def save_project(doc: Document, path: Path) -> None:
         "active": doc.active_index,
         "palette": list(doc.palette),
         "ctm": bool(doc.ctm),
+        "ctm_faces": list(doc.ctm_faces),
+        "tool_durability": int(doc.tool_durability),
+        "tool_mining_level": int(doc.tool_mining_level),
         "fluorescence": {
             "enabled": bool(doc.fluor.enabled),
             "mode": doc.fluor.mode,
@@ -85,6 +89,7 @@ def save_project(doc: Document, path: Path) -> None:
             "recipe_types": doc.traits.recipe_types,
             "cook_speed": float(doc.traits.cook_speed),
             "faces": doc.traits.faces,
+            "catalysts": int(doc.traits.catalysts),
         },
         "crop": {
             "stages": int(doc.crop.stages),
@@ -130,6 +135,9 @@ def save_project(doc: Document, path: Path) -> None:
         for index, layer in enumerate(doc.layers):
             archive.writestr(f"layers/{index}.png", png_bytes(layer.pixels))
         archive.writestr("ctm.png", png_bytes(doc.ctm_pixels))
+        for name, sheet in doc.ctm_sheets.items():
+            if name in CTM_SHEET_NAMES and np.any(sheet[..., 3] > 0):
+                archive.writestr(f"ctm_{name}.png", png_bytes(sheet))
         archive.writestr("fluorescence.png", png_bytes(doc.fluor.pixels))
     os.replace(tmp, path)
 
@@ -138,11 +146,17 @@ def load_project(path: Path) -> Document:
     path = Path(path)
     with zipfile.ZipFile(path, "r") as archive:
         payload = json.loads(archive.read("project.json"))
+        names = archive.namelist()
         ctm_pixels = (
             refit(array_from_png_bytes(archive.read("ctm.png")), CTM_SHEET[0], CTM_SHEET[1])
-            if "ctm.png" in archive.namelist()
+            if "ctm.png" in names
             else None
         )
+        ctm_sheets = {
+            name: refit(array_from_png_bytes(archive.read(f"ctm_{name}.png")), CTM_SHEET[0], CTM_SHEET[1])
+            for name in CTM_SHEET_NAMES
+            if f"ctm_{name}.png" in names
+        }
         fluor_pixels = (
             refit(array_from_png_bytes(archive.read("fluorescence.png")), TILE, TILE)
             if "fluorescence.png" in archive.namelist()
@@ -183,6 +197,10 @@ def load_project(path: Path) -> Document:
         palette=[str(color) for color in payload.get("palette") or []],
         ctm=bool(payload.get("ctm", False)),
         ctm_pixels=ctm_pixels if ctm_pixels is not None else _blank_ctm(),
+        ctm_faces=tuple(payload.get("ctm_faces") or ()),
+        ctm_sheets=ctm_sheets,
+        tool_durability=int(payload.get("tool_durability", 220)),
+        tool_mining_level=int(payload.get("tool_mining_level", 2)),
         fluor=_fluorescence_from_payload(payload.get("fluorescence"), fluor_pixels),
         traits=_traits_from_payload(payload.get("block")),
         crop=_crop_from_payload(payload.get("crop")),
@@ -351,6 +369,7 @@ def _traits_from_payload(raw: object) -> BlockTraits:
         recipe_types=str(raw.get("recipe_types") or ""),
         cook_speed=float(raw.get("cook_speed", 1.0)),
         faces=str(raw.get("faces") or "six"),
+        catalysts=int(raw.get("catalysts", 0)),
     )
 
 

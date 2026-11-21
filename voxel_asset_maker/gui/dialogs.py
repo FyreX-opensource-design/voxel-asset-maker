@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..model import BLOCK_SHEET, DOOR_SHEET, TILE, TRAPDOOR_SHEET, WOOD_SHEET, Color, Document
+from ..model import BLOCK_SHEET, DOOR_SHEET, TILE, TRAPDOOR_SHEET, Color, Document, set_sheet
 
 PRESETS: tuple[tuple[str, int | None, int | None], ...] = (
     ("16 × 16 block", 16, 16),
@@ -34,7 +34,7 @@ PRESETS: tuple[tuple[str, int | None, int | None], ...] = (
 
 
 class NewTextureDialog(QDialog):
-    def __init__(self, parent: QWidget | None = None, kind: str = "texture") -> None:
+    def __init__(self, parent: QWidget | None = None, kind: str = "texture", family: str = "wood") -> None:
         super().__init__(parent)
         self.result_size: tuple[int, int] | None = None
         self.result_name = "texture"
@@ -43,6 +43,8 @@ class NewTextureDialog(QDialog):
         self._fill: Color = (127, 127, 127, 255)
         self._use_fill = False
         self._name_auto = True
+        self._family = "metal" if family == "metal" else "wood"
+        self.result_family = ""
 
         self.kind = QComboBox()
         self.kind.addItem("Texture", "texture")
@@ -51,7 +53,7 @@ class NewTextureDialog(QDialog):
         self.kind.addItem("Crop", "crop")
         self.kind.addItem("Door", "door")
         self.kind.addItem("Trapdoor", "trapdoor")
-        self.kind.addItem("Wood set", "set")
+        self.kind.addItem("Metal set" if self._family == "metal" else "Wood set", "set")
         self.kind.setToolTip(
             "Chosen for this new file. A block is drawn as six faces. "
             "A crop is a row of plant stages. Block, item, and crop files export a definition."
@@ -124,11 +126,11 @@ class NewTextureDialog(QDialog):
             "crop": "New crop",
             "door": "New door",
             "trapdoor": "New trapdoor",
-            "set": "New wood set",
+            "set": "New metal set" if self._family == "metal" else "New wood set",
         }
         self.setWindowTitle(titles.get(kind, "New texture"))
         if self._name_auto:
-            self.name.setText("wood" if kind == "set" else kind)
+            self.name.setText(self._family if kind == "set" else kind)
         show_stages = kind == "crop"
         self.stages.setVisible(show_stages)
         stages_label = self._form.labelForField(self.stages)
@@ -155,8 +157,16 @@ class NewTextureDialog(QDialog):
             self._set_size(*TRAPDOOR_SHEET)
             self.hint.setText("A trapdoor is the panel and the thin edge.")
             return
+        if kind == "set" and self._family == "metal":
+            self._set_size(*set_sheet("metal"))
+            self.hint.setText(
+                "A metal set paints the ingot, nugget, raw ore, raw bit, dust, raw block, "
+                "the block, cut block, grate, and riveted block, plus the pickaxe, axe, shovel, sword, and hoe. "
+                "The name is the metal id, so copper becomes copper_ingot and raw_copper."
+            )
+            return
         if kind == "set":
-            self._set_size(*WOOD_SHEET)
+            self._set_size(*set_sheet("wood"))
             self.hint.setText(
                 "A wood set paints log top, log side, a stick, planks, the crafting table "
                 "top, front, and side, the door halves and edge, and the trapdoor. "
@@ -254,7 +264,8 @@ class NewTextureDialog(QDialog):
             self.accept()
             return
         if self.result_kind == "set":
-            self.result_size = WOOD_SHEET
+            self.result_family = self._family
+            self.result_size = set_sheet(self._family)
             self.accept()
             return
         width = self.width.value()

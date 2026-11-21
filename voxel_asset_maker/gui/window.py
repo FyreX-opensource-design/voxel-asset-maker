@@ -45,7 +45,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..blockgame import block_view, export_definition, preview_for, sanitize_id, wood_member_id
+from ..blockgame import (
+    block_view,
+    export_definition,
+    metal_member_id,
+    preview_for,
+    sanitize_id,
+    wood_member_id,
+)
 from ..definitions import export_custom
 from ..model import (
     BLOCK_FACE_ORIGIN,
@@ -61,17 +68,21 @@ from ..model import (
     ROTATION_LABELS,
     SHAPE_LABELS,
     STATION_LABELS,
+    CTM_BLOCK_FACES,
+    CTM_SHEET_NAMES,
     TILE,
     TRAPDOOR_PARTS,
-    WOOD_MEMBERS,
-    WOOD_PARTS,
     BLEND_MODES,
     LootDrop,
     ctm_at,
     ctm_label,
     ctm_origin,
+    ctm_sheet_for_face,
     ctm_short,
     face_on_block,
+    set_member_is_block,
+    set_members,
+    set_parts,
     part_at,
     format_hex_color,
     parse_hex_color,
@@ -103,7 +114,7 @@ Noise is texture_noise. Palette noise picks one color from a set you define for 
 
 The variant slider and box under the toolbar scrub those variants in Result view. They stay on 1 until a script's Count is above 1. Noise starts at 4. Export PNG writes the variant you're viewing. Export Variant ZIP writes one composited PNG per variant, plus manifest.json. The file count is the highest Count on any script. A Noise script with Count 8 makes eight textures, and a shorter script repeats.
 
-File → New → Texture starts a free canvas. Block, item, crop, door, and trapdoor files are under File → New → Block game → Assets, and that kind stays with the file. A wood set is under File → New → Block game → Sets. It paints log top, log side, a stick, planks, the crafting table's top, front, and side, the door's lower half, upper half, and edge, and the trapdoor panel. Export writes the log, the bark wood block, the stick, planks with both slabs and stairs, the vertical-plank versions of those (the planks texture turned a quarter turn), the crafting table, the door, and the trapdoor. The door edge is the trapdoor edge too. Block unfolds the cube into six faces — top, bottom, north, south, east, and west — and drawing stays on the face you started the stroke on. Faces can instead be one texture for every side, or a column of top, side, and bottom. Item is one icon. A crop is a row of plant stages, with its grow time, water, seeds, produce, the soil it roots in, and the loot a ripe plant drops. An unripe plant drops one seed. A block can be a cube, slab, vertical slab, stairs, fence, wall, or a plant. A plant is two crossed planes, and you paint that sprite on the south face. Rotation is none, axis (a log), or horizontal (a furnace faces you). A crafting table or a furnace can name the recipe types it accepts. A door is the lower half, the upper half, and the thin edge. A trapdoor is the panel and the edge. The tab and the sound can be any name the game loads. Hardness, tool, mining level, render mode, and the other block fields are part of a block file. Light is five channels — red, green, blue, ultraviolet, and infrared — each from 0 to 15. A block can also carry connected textures (sixteen tiles, one per neighbor mask) and fluorescence (a glow map or a flat color, with the UV levels where it fades in). Export definition writes a zip with the definition and its textures. It does not change a block-game checkout. The block preview starts looking from the southeast and turns in quarter steps, including a look at the underside.
+File → New → Texture starts a free canvas. Block, item, crop, door, and trapdoor files are under File → New → Block game → Assets, and that kind stays with the file. A wood set and a metal set are under File → New → Block game → Sets. A wood set paints log top, log side, a stick, planks, the crafting table's top, front, and side, the door's lower half, upper half, and edge, and the trapdoor panel. Export writes the log, the bark wood block, the stick, planks with both slabs and stairs, the vertical-plank versions of those (the planks texture turned a quarter turn), the crafting table, the door, and the trapdoor. The door edge is the trapdoor edge too. A crafting table can name how many catalyst slots it opens, from 0 to 6. A metal set paints the ingot, nugget, raw ore, raw bit, dust, raw block, the metal block, cut block, grate, and riveted block, plus the pickaxe, axe, shovel, sword, and hoe. Durability and mining levels for the tools, and the mining level the blocks need, are set on the asset panel. Block unfolds the cube into six faces — top, bottom, north, south, east, and west — and drawing stays on the face you started the stroke on. Faces can instead be one texture for every side, or a column of top, side, and bottom. Item is one icon. A crop is a row of plant stages, with its grow time, water, seeds, produce, the soil it roots in, and the loot a ripe plant drops. An unripe plant drops one seed. A block can be a cube, slab, vertical slab, stairs, fence, wall, or a plant. A plant is two crossed planes, and you paint that sprite on the south face. Rotation is none, axis (a log), or horizontal (a furnace faces you). A crafting table or a furnace can name the recipe types it accepts. A door is the lower half, the upper half, and the thin edge. A trapdoor is the panel and the edge. The tab and the sound can be any name the game loads. Hardness, tool, mining level, render mode, and the other block fields are part of a block file. Light is five channels — red, green, blue, ultraviolet, and infrared — each from 0 to 15. A block can also carry connected textures — a shared sheet for every face, or a separate sheet per face — and fluorescence (a glow map or a flat color, with the UV levels where it fades in). Export definition writes a zip with the definition and its textures. It does not change a block-game checkout. The block preview starts looking from the southeast and turns in quarter steps, including a look at the underside.
 
 Custom script shape:
 
@@ -177,7 +188,8 @@ class MainWindow(QMainWindow):
         self._add_action(assets_menu, "Door…", lambda: self.new_texture("door"))
         self._add_action(assets_menu, "Trapdoor…", lambda: self.new_texture("trapdoor"))
         sets_menu = block_game.addMenu("Sets")
-        self._add_action(sets_menu, "Wood…", lambda: self.new_texture("set"))
+        self._add_action(sets_menu, "Wood…", lambda: self.new_texture("set", family="wood"))
+        self._add_action(sets_menu, "Metal…", lambda: self.new_texture("set", family="metal"))
         self._rebuild_definition_menus()
         self._add_action(file_menu, "Open project…", self.open_project, QKeySequence.StandardKey.Open)
         self._add_action(file_menu, "Open image…", self.open_image)
@@ -520,7 +532,7 @@ class MainWindow(QMainWindow):
         self.asset_kind.setToolTip(
             "Set when the file was created. Texture is File → New → Texture. "
             "Block, item, crop, door, and trapdoor are File → New → Block game → Assets. "
-            "A wood set is File → New → Block game → Sets."
+            "Wood and metal sets are File → New → Block game → Sets."
         )
         self.asset_id = QLineEdit()
         self.asset_id.setPlaceholderText("asset_id")
@@ -535,12 +547,45 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.asset_preview)
         self.set_member = QComboBox()
         self.set_member.setToolTip("Which piece the preview shows. Export writes every piece in the set.")
-        self.set_member.blockSignals(True)
-        for key, label in WOOD_MEMBERS:
-            self.set_member.addItem(label, key)
-        self.set_member.blockSignals(False)
         self.set_member.currentIndexChanged.connect(self._set_member_changed)
         layout.addWidget(self.set_member)
+        self._fill_set_members()
+        self.metal_host = QWidget()
+        metal_form = QFormLayout(self.metal_host)
+        metal_form.setContentsMargins(0, 0, 0, 0)
+        self.tool_durability = QSpinBox()
+        self.tool_durability.setRange(1, 10000)
+        self.tool_durability.setValue(220)
+        self.tool_durability.setToolTip("Uses on every tool in this metal set, including the sword.")
+        self.tool_mining = QSpinBox()
+        self.tool_mining.setRange(0, 15)
+        self.tool_mining.setValue(2)
+        self.tool_mining.setToolTip(
+            "Mining level of the pickaxe, axe, shovel, and hoe. A sword does not mine."
+        )
+        self.block_mining = QSpinBox()
+        self.block_mining.setRange(0, 4)
+        self.block_mining.setValue(1)
+        self.block_mining.setToolTip(
+            "Mining level a pickaxe needs to harvest the metal blocks, including the grate."
+        )
+        metal_form.addRow("Durability", self.tool_durability)
+        metal_form.addRow("Tool mining", self.tool_mining)
+        metal_form.addRow("Block mining", self.block_mining)
+        layout.addWidget(self.metal_host)
+        self.metal_host.setVisible(False)
+        self.catalyst_host = QWidget()
+        catalyst_form = QFormLayout(self.catalyst_host)
+        catalyst_form.setContentsMargins(0, 0, 0, 0)
+        self.catalyst_spin = QSpinBox()
+        self.catalyst_spin.setRange(0, 6)
+        self.catalyst_spin.setToolTip(
+            "Catalyst slots on the crafting table, from 0 to 6. "
+            "Two of these tables side by side open that many slots."
+        )
+        catalyst_form.addRow("Catalysts", self.catalyst_spin)
+        layout.addWidget(self.catalyst_host)
+        self.catalyst_host.setVisible(False)
         self.definition_host = QWidget()
         self.definition_form = QFormLayout(self.definition_host)
         self.definition_form.setContentsMargins(0, 0, 0, 0)
@@ -715,9 +760,37 @@ class MainWindow(QMainWindow):
         extra.addLayout(surface_row)
         self.ctm_check = QCheckBox("Connected textures")
         self.ctm_check.setToolTip(
-            "Export ctm_0 through ctm_15. Each tile is the face when those edges touch the same block."
+            "Export connected textures. The shared sheet is ctm_0 through ctm_15. "
+            "A face sheet is ctm_top_0, ctm_side_0, and the same for the other faces."
         )
         extra.addWidget(self.ctm_check)
+        self.ctm_options = QWidget()
+        ctm_form = QFormLayout(self.ctm_options)
+        ctm_form.setContentsMargins(0, 0, 0, 0)
+        self.ctm_sheet = QComboBox()
+        self.ctm_sheet.addItem("Shared", "shared")
+        for name in CTM_SHEET_NAMES:
+            self.ctm_sheet.addItem(name.capitalize(), name)
+        self.ctm_sheet.setToolTip(
+            "Shared paints ctm_0 through ctm_15. A face paints ctm_top_0 and the rest of that face. "
+            "Side covers north, south, east, and west unless one of those has its own sheet."
+        )
+        ctm_form.addRow("Sheet", self.ctm_sheet)
+        face_host = QWidget()
+        face_grid = QGridLayout(face_host)
+        face_grid.setContentsMargins(0, 0, 0, 0)
+        face_grid.setHorizontalSpacing(8)
+        self.ctm_face_checks: dict[str, QCheckBox] = {}
+        for index, name in enumerate(CTM_BLOCK_FACES):
+            face_box = QCheckBox(name.capitalize())
+            face_box.setToolTip("This face uses the shared sheet when it has no sheet of its own.")
+            self.ctm_face_checks[name] = face_box
+            face_grid.addWidget(face_box, index // 3, index % 3)
+        shared_label = QLabel("Shared on")
+        shared_label.setToolTip("Unchecked faces keep their ordinary texture, unless they have their own sheet.")
+        ctm_form.addRow(shared_label, face_host)
+        extra.addWidget(self.ctm_options)
+        self.ctm_options.setVisible(False)
         self.fluor_check = QCheckBox("Fluorescence")
         self.fluor_check.setToolTip("The block glows under ultraviolet light.")
         extra.addWidget(self.fluor_check)
@@ -864,6 +937,13 @@ class MainWindow(QMainWindow):
         for key, button in self.surface_buttons.items():
             button.clicked.connect(lambda _checked=False, name=key: self._surface_clicked(name))
         self.ctm_check.toggled.connect(self._ctm_toggled)
+        self.ctm_sheet.currentIndexChanged.connect(self._ctm_sheet_changed)
+        for box in self.ctm_face_checks.values():
+            box.toggled.connect(self._ctm_faces_changed)
+        self.tool_durability.valueChanged.connect(self._metal_trait_changed)
+        self.tool_mining.valueChanged.connect(self._metal_trait_changed)
+        self.block_mining.valueChanged.connect(self._metal_trait_changed)
+        self.catalyst_spin.valueChanged.connect(self._catalyst_changed)
         self.fluor_check.toggled.connect(self._fluor_toggled)
         self.fluor_mode.currentIndexChanged.connect(self._fluor_mode_changed)
         self.fluor_color.clicked.connect(self._pick_fluor_color)
@@ -914,6 +994,12 @@ class MainWindow(QMainWindow):
             self.offset_x,
             self.offset_y,
             self.ctm_check,
+            self.ctm_sheet,
+            *self.ctm_face_checks.values(),
+            self.tool_durability,
+            self.tool_mining,
+            self.block_mining,
+            self.catalyst_spin,
             self.fluor_check,
             self.fluor_mode,
             self.fluor_start,
@@ -1132,7 +1218,8 @@ class MainWindow(QMainWindow):
             )
         elif self.session.doc.kind == "set":
             self.canvas.face_boxes = tuple(
-                (label, index * TILE, 0, TILE, TILE) for index, (_key, label, _caption) in enumerate(WOOD_PARTS)
+                (label, index * TILE, 0, TILE, TILE)
+                for index, (_key, label, _caption) in enumerate(set_parts(self.session.doc.family))
             )
         elif self.session.doc.kind == "custom":
             tiles = self.session.definitions.tiles_for(self.session.doc) or ()
@@ -1207,13 +1294,19 @@ class MainWindow(QMainWindow):
         face = ""
         if doc.kind == "block" and self.session.surface == "ctm" and x >= 0:
             index = ctm_at(x, y)
-            face = f"    {ctm_label(index)}" if index is not None else "    outside tiles"
+            sheet = self.session.ctm_sheet
+            which = "shared" if sheet == "shared" else sheet
+            if index is None:
+                face = "    outside tiles"
+            else:
+                face = f"    {which} {ctm_label(index)}"
         elif doc.kind == "block" and self.session.surface == "glow" and x >= 0:
             face = "    glow"
         elif doc.kind in ("door", "trapdoor", "set") and x >= 0:
             if doc.kind == "set":
-                index = part_at(x, y, len(WOOD_PARTS))
-                face = f"    {WOOD_PARTS[index][2]}" if index is not None else "    outside tiles"
+                parts = set_parts(doc.family)
+                index = part_at(x, y, len(parts))
+                face = f"    {parts[index][2]}" if index is not None else "    outside tiles"
             else:
                 names = DOOR_PARTS if doc.kind == "door" else TRAPDOOR_PARTS
                 index = part_at(x, y, len(names))
@@ -1789,10 +1882,10 @@ class MainWindow(QMainWindow):
 
     # --- file ---------------------------------------------------------------
 
-    def new_texture(self, kind: str = "texture") -> None:
+    def new_texture(self, kind: str = "texture", family: str = "") -> None:
         if not self._confirm_discard():
             return
-        dialog = NewTextureDialog(self, kind=kind)
+        dialog = NewTextureDialog(self, kind=kind, family=family or "wood")
         if dialog.exec() != NewTextureDialog.DialogCode.Accepted or dialog.result_size is None:
             return
         width, height = dialog.result_size
@@ -1804,6 +1897,7 @@ class MainWindow(QMainWindow):
             dialog.result_fill,
             dialog.result_kind,
             stages=dialog.result_stages,
+            family=dialog.result_family,
         )
         self.sync_all()
         self.canvas.fit()
@@ -1954,7 +2048,7 @@ class MainWindow(QMainWindow):
             self.update_status()
             return
         if self.session.doc.kind == "set":
-            self.session.message = "A wood set keeps one tile for each texture. The pieces share those tiles."
+            self.session.message = "A set keeps one tile for each texture. The pieces share those tiles."
             self.update_status()
             return
         if self.session.doc.kind == "custom":
@@ -2267,9 +2361,24 @@ class MainWindow(QMainWindow):
             return
         self.refresh_preview()
 
+    def _fill_set_members(self) -> None:
+        family = self.session.doc.family if self.session.doc.kind == "set" else "wood"
+        current = self.set_member.currentData()
+        self.set_member.blockSignals(True)
+        self.set_member.clear()
+        for key, label in set_members(family):
+            self.set_member.addItem(label, key)
+        index = self.set_member.findData(current)
+        if index < 0:
+            index = 0
+        self.set_member.setCurrentIndex(index)
+        self.set_member.blockSignals(False)
+
     def _member_key(self) -> str:
         key = self.set_member.currentData()
-        return str(key or "log")
+        if key:
+            return str(key)
+        return "block" if self.session.doc.family == "metal" else "log"
 
     def _custom_asset(self):
         doc = self.session.doc
@@ -2386,28 +2495,41 @@ class MainWindow(QMainWindow):
     def _sync_kind(self) -> None:
         kind = self.session.doc.kind
         custom = self._custom_asset()
-        if kind == "set" and self.session.doc.family == "wood":
-            self.asset_kind.setText("Wood set")
+        if kind == "set":
+            self._fill_set_members()
+            self.asset_kind.setText("Metal set" if self.session.doc.family == "metal" else "Wood set")
         elif custom is not None:
             self.asset_kind.setText(custom[0].name)
         else:
             self.asset_kind.setText(kind.replace("_", " ").capitalize())
         opening = kind in ("door", "trapdoor")
         turns = kind in ("block", "crop", "door", "trapdoor") or (
-            kind == "set" and self._member_key() != "stick"
+            kind == "set" and set_member_is_block(self.session.doc.family, self._member_key())
         ) or (custom is not None and custom[1].turn)
         self.preview_turn.setVisible(turns)
         self.set_member.setVisible(kind == "set")
+        metal = kind == "set" and self.session.doc.family == "metal"
+        wood = kind == "set" and self.session.doc.family == "wood"
+        self.metal_host.setVisible(metal)
+        self.catalyst_host.setVisible(
+            wood or (kind == "block" and self.session.doc.traits.station == "crafting_table")
+        )
         self.tab_host.setVisible(kind in ("block", "item", "door", "trapdoor"))
         self.block_extra.setVisible(kind == "block" or opening)
         self.crop_extra.setVisible(kind == "crop")
         self.export_definition_button.setEnabled(
             kind in ("block", "item", "crop", "door", "trapdoor", "set", "custom")
         )
+        self._loading = True
+        if metal:
+            self.tool_durability.setValue(int(self.session.doc.tool_durability))
+            self.tool_mining.setValue(int(self.session.doc.tool_mining_level))
+            self.block_mining.setValue(int(self.session.doc.traits.mining_level))
+        if wood or kind == "block":
+            self.catalyst_spin.setValue(int(self.session.doc.traits.catalysts))
         if kind in ("block", "item", "door", "trapdoor"):
-            self._loading = True
             self.tab_combo.setEditText(self.session.doc.traits.tab)
-            self._loading = False
+        self._loading = False
 
     def _sync_block_extra(self) -> None:
         doc = self.session.doc
@@ -2419,6 +2541,13 @@ class MainWindow(QMainWindow):
         fluor = doc.fluor
         self._loading = True
         self.ctm_check.setChecked(doc.ctm)
+        sheet_index = self.ctm_sheet.findData(self.session.ctm_sheet)
+        if sheet_index >= 0:
+            self.ctm_sheet.setCurrentIndex(sheet_index)
+        allowed = set(doc.ctm_faces) if doc.ctm_faces else set(CTM_BLOCK_FACES)
+        for name, box in self.ctm_face_checks.items():
+            box.setChecked(name in allowed)
+        self.ctm_options.setVisible(block and doc.ctm)
         self.fluor_check.setChecked(fluor.enabled)
         mode_index = self.fluor_mode.findData(fluor.mode)
         if mode_index >= 0:
@@ -2466,6 +2595,9 @@ class MainWindow(QMainWindow):
         for button in self.surface_buttons.values():
             button.setVisible(block)
         self.ctm_check.setVisible(block)
+        self.ctm_options.setVisible(block and doc.ctm)
+        self.catalyst_host.setVisible(block and traits.station == "crafting_table")
+        self.catalyst_spin.setValue(int(traits.catalysts))
         self.fluor_check.setVisible(block)
         self.fluor_options.setVisible(block and fluor.enabled)
         self._loading = False
@@ -2503,6 +2635,37 @@ class MainWindow(QMainWindow):
         self.session.set_ctm(checked)
         self.sync_all()
         self.canvas.fit()
+
+    def _ctm_sheet_changed(self, _index: int) -> None:
+        if self._loading:
+            return
+        self.session.set_ctm_sheet(str(self.ctm_sheet.currentData() or "shared"))
+        self.refresh_canvas()
+        self.canvas.fit()
+        self.update_status()
+
+    def _ctm_faces_changed(self, _checked: bool = False) -> None:
+        if self._loading:
+            return
+        faces = [name for name, box in self.ctm_face_checks.items() if box.isChecked()]
+        self.session.set_ctm_faces(faces)
+        self.refresh_preview()
+
+    def _metal_trait_changed(self, _value: object = None) -> None:
+        if self._loading:
+            return
+        self.session.set_tool_durability(int(self.tool_durability.value()))
+        self.session.set_tool_mining_level(int(self.tool_mining.value()))
+        self.session.set_block_trait(mining_level=int(self.block_mining.value()))
+        self.refresh_preview()
+        self.sync_title()
+
+    def _catalyst_changed(self, _value: object = None) -> None:
+        if self._loading:
+            return
+        self.session.set_block_trait(catalysts=int(self.catalyst_spin.value()))
+        self.refresh_preview()
+        self.sync_title()
 
     def _fluor_toggled(self, checked: bool) -> None:
         if self._loading:
@@ -2566,6 +2729,7 @@ class MainWindow(QMainWindow):
             station=str(self.station_combo.currentData() or ""),
             recipe_types=self.recipe_edit.text(),
             cook_speed=float(self.cook_spin.value()),
+            catalysts=int(self.catalyst_spin.value()),
         )
         self.refresh_preview()
 
@@ -2829,7 +2993,7 @@ class MainWindow(QMainWindow):
             self.asset_preview.setText("Texture")
             self.asset_caption.setText(
                 "Texture. Start a block, an item, a crop, a door, or a trapdoor from "
-                "File → New → Block game → Assets, a wood set from Sets, or another game from its own menu."
+                "File → New → Block game → Assets, a wood or metal set from Sets, or another game from its own menu."
             )
             return
         try:
@@ -2875,17 +3039,27 @@ class MainWindow(QMainWindow):
                     yaw=self.preview_yaw,
                     pitch=self.preview_pitch,
                     member=member,
+                    family=self.session.doc.family,
                 )
             elif kind in ("block", "door", "trapdoor"):
                 rendered = render_variant(self.session.doc, self.session.variant_index, self.session.library, self.session.definitions)
                 fluor = self.session.doc.fluor
                 glowing = fluor.enabled and fluor.strength > 0
+                ctm = None
+                if kind == "block" and self.session.doc.ctm:
+                    ctm = {
+                        name: sheet
+                        for name in ("top", "bottom", "north", "south", "east", "west")
+                        if (sheet := ctm_sheet_for_face(self.session.doc, name)) is not None
+                    }
+                    if not ctm:
+                        ctm = None
                 preview = preview_for(
                     rendered.image,
                     kind,
                     yaw=self.preview_yaw,
                     pitch=self.preview_pitch,
-                    ctm=self.session.doc.ctm_pixels if self.session.doc.ctm else None,
+                    ctm=ctm,
                     glow=fluor.pixels if glowing and fluor.mode == "texture" else None,
                     glow_color=fluor.color if glowing and fluor.mode == "color" else None,
                     glow_strength=fluor.strength if glowing else 0.0,
@@ -2910,7 +3084,9 @@ class MainWindow(QMainWindow):
         pixmap = QPixmap.fromImage(numpy_to_qimage(preview))
         limit = max(96, self.asset_preview.width() - 12)
         if pixmap.width() > limit:
-            smooth = kind in ("block", "crop", "door", "trapdoor") or (kind == "set" and member != "stick") or (
+            smooth = kind in ("block", "crop", "door", "trapdoor") or (
+                kind == "set" and set_member_is_block(self.session.doc.family, member)
+            ) or (
                 kind == "custom" and bool(self._custom_asset() and self._custom_asset()[1].turn)
             )
             mode = (
@@ -2984,6 +3160,16 @@ class MainWindow(QMainWindow):
             elif traits.station == "crafting_table":
                 recipes = traits.recipe_types.replace(" ", ", ") or "the usual crafting recipes"
                 extras += f" Crafting recipes: {recipes}."
+                extras += f" Catalyst slots: {traits.catalysts}."
+            if self.session.doc.ctm:
+                faces = self.session.doc.ctm_faces
+                own = [name for name in self.session.doc.ctm_sheets if name]
+                if faces:
+                    extras += f" Connected textures on {', '.join(faces)}."
+                elif own:
+                    extras += f" Connected textures on {', '.join(own)}."
+                else:
+                    extras += " Connected textures on every face."
             caption = (
                 f"Block {asset_id}, a {label}.{palettes} "
                 f"Looking at {where}, {left} on the left and {right} on the right.{extras}"
@@ -2998,12 +3184,27 @@ class MainWindow(QMainWindow):
             else:
                 spec, asset = found
                 caption = f"{spec.name} {asset.label}, id {asset_id}. {asset.blurb}".strip()
+        elif kind == "set" and self.session.doc.family == "metal":
+            piece = metal_member_id(asset_id, member)
+            label = self.set_member.currentText()
+            self.preview_turn.setVisible(set_member_is_block("metal", member))
+            caption = (
+                f"Metal set {asset_id}. {label} is {piece}. "
+                f"Tools have {self.session.doc.tool_durability} uses and mining level "
+                f"{self.session.doc.tool_mining_level}. Blocks need mining level "
+                f"{self.session.doc.traits.mining_level}. "
+                "Export writes the ingot, nugget, raw ore, raw bit, dust, raw block, "
+                "the block, cut block, grate, and riveted block, and the pickaxe, axe, shovel, sword, and hoe."
+            )
         elif kind == "set":
             piece = wood_member_id(asset_id, member)
             label = self.set_member.currentText()
             self.preview_turn.setVisible(member != "stick")
+            catalysts = self.session.doc.traits.catalysts
             caption = (
                 f"Wood set {asset_id}. {label} is {piece}. "
+                f"The crafting table opens {catalysts} catalyst slot"
+                f"{'' if catalysts == 1 else 's'}. "
                 "Export writes the log, wood, stick, planks, both slabs, stairs, "
                 "the vertical plank versions, the crafting table, the door, and the trapdoor."
             )
@@ -3018,7 +3219,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Export definition",
-                "This file is a texture. Start a block-game asset, a wood set, or a custom definition to export one.",
+                "This file is a texture. Start a block-game asset, a wood or metal set, or a custom definition to export one.",
             )
             return
         asset_id = sanitize_id(self.asset_id.text())
